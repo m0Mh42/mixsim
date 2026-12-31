@@ -2309,6 +2309,10 @@ class SymbolEditorWindow(QMainWindow):
 
     def _apply_sym_snapshot(self, sym: dict[str, Any]) -> None:
         self.sym = sym
+        n_prims = len(sym.get("primitives", []))
+        n_pins = len(sym.get("pins", []))
+        self.scene.selected_prim_indices = {i for i in self.scene.selected_prim_indices if 0 <= i < n_prims}
+        self.scene.selected_pin_indices = {i for i in self.scene.selected_pin_indices if 0 <= i < n_pins}
         self._refresh_all_fields()
         self.scene.update()
         self._update_title()
@@ -2578,7 +2582,11 @@ class SymbolEditorWindow(QMainWindow):
         if len(self.scene.selected_prim_indices) != 1:
             return
         idx = next(iter(self.scene.selected_prim_indices))
-        prim = self.sym["primitives"][idx]
+        prims = self.sym.get("primitives", [])
+        if not (0 <= idx < len(prims)):
+            self.scene.selected_prim_indices.discard(idx)
+            return
+        prim = prims[idx]
         if prim.get("type") != "text":
             return
         txt, ok = QInputDialog.getText(self, "Edit Text", "Text:", text=str(prim.get("text", "")))
@@ -2603,15 +2611,19 @@ class SymbolEditorWindow(QMainWindow):
 
     def _show_canvas_context_menu(self, screen_pos, scene_pos: QPointF) -> None:
         menu = QMenu(self)
+        prims = self.sym.get("primitives", [])
+        pins = self.sym.get("pins", [])
+        self.scene.selected_prim_indices = {i for i in self.scene.selected_prim_indices if 0 <= i < len(prims)}
+        self.scene.selected_pin_indices = {i for i in self.scene.selected_pin_indices if 0 <= i < len(pins)}
         has_sel = bool(self.scene.selected_prim_indices or self.scene.selected_pin_indices)
         if len(self.scene.selected_prim_indices) == 1:
             pidx = next(iter(self.scene.selected_prim_indices))
-            if self.sym["primitives"][pidx].get("type") == "text":
+            if prims[pidx].get("type") == "text":
                 menu.addAction("Edit Text...", self._edit_selected_text)
-            if self.sym["primitives"][pidx].get("type") in ("polygon", "polyline"):
+            if prims[pidx].get("type") in ("polygon", "polyline"):
                 menu.addAction("Insert Vertex Here", lambda: self._insert_vertex_near(pidx, scene_pos.x(), scene_pos.y()))
-                pts = self.sym["primitives"][pidx].get("points", [])
-                min_pts = 3 if self.sym["primitives"][pidx].get("type") == "polygon" else 2
+                pts = prims[pidx].get("points", [])
+                min_pts = 3 if prims[pidx].get("type") == "polygon" else 2
                 if len(pts) > min_pts:
                     nearest = min(range(len(pts)), key=lambda i: math.hypot(scene_pos.x() - pts[i]["x"], scene_pos.y() - pts[i]["y"]))
                     menu.addAction("Remove Nearest Vertex", lambda: self._push_change(lambda d: d["primitives"][pidx]["points"].pop(nearest), "Remove Vertex"))
@@ -3409,7 +3421,8 @@ class SymbolEditorWindow(QMainWindow):
                 self.statusBar().showMessage("Save blocked — fix validation errors")
                 return False
             rel = env.get("data", {}).get("path", "")
-            saved_path = (self.workspace.root / rel).resolve() if rel else self.workspace.symbols_dir / f"{sym_clean['id']}.symbol.json"
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(sym_clean["id"])).strip("_") or "symbol"
+            saved_path = (self.workspace.root / rel).resolve() if rel else self.workspace.symbols_dir / f"{safe_id}.symbol.json"
             self.symbol_path = saved_path
             self.sym = sym_clean
             self.undo_stack.setClean()
@@ -3422,7 +3435,8 @@ class SymbolEditorWindow(QMainWindow):
         if not env.get("ok"):
             return False
         if self.symbol_path is None:
-            fp, _ = QFileDialog.getSaveFileName(self, "Save Symbol", f"{sym_clean['id']}.symbol.json", "MixSim Symbol (*.symbol.json)")
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(sym_clean["id"])).strip("_") or "symbol"
+            fp, _ = QFileDialog.getSaveFileName(self, "Save Symbol", f"{safe_id}.symbol.json", "MixSim Symbol (*.symbol.json)")
             if not fp:
                 return False
             self.symbol_path = Path(fp).resolve()

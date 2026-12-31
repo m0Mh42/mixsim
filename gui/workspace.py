@@ -116,6 +116,8 @@ def run_mixsim_tool(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=cli_env(),
             timeout=timeout,
         )
@@ -579,8 +581,14 @@ class Workspace:
         src = path.resolve()
         if not src.is_file() or not self._is_inside(src):
             raise ValueError("File is not inside the active workspace.")
-        ext = src.suffix
-        stem = _safe_stem(new_name, strip_ext=(ext,))
+        low_name = src.name.lower()
+        if low_name.endswith(".symbol.json"):
+            ext = ".symbol.json"
+        elif low_name.endswith(".gtkw.json"):
+            ext = ".gtkw.json"
+        else:
+            ext = src.suffix
+        stem = _safe_stem(new_name, strip_ext=(ext, src.suffix))
         dst = src.with_name(f"{stem}{ext}")
         if dst == src:
             return src

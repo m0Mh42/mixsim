@@ -149,10 +149,11 @@ std::string read_file_text(const fs::path& p) {
 }
 
 std::string resolve_ws_dir(const ordered_json& args, const std::string& workspace_dir) {
-    if (!workspace_dir.empty()) return workspace_dir;
     if (args.contains("workspace") && args.at("workspace").is_string()) {
-        return args.at("workspace").get<std::string>();
+        const auto w = args.at("workspace").get<std::string>();
+        if (!w.empty()) return w;
     }
+    if (!workspace_dir.empty()) return workspace_dir;
     return {};
 }
 
@@ -1001,6 +1002,13 @@ ordered_json dispatch_tool(const std::string& command,
                 return make_envelope(command, false, {}, {},
                     ordered_json::array({make_error_obj("INVALID_SCHEMA", "workspace.create requires 'path' and 'name'.") }));
             }
+            if (dry_run) {
+                ordered_json data;
+                data["dry_run"] = true;
+                data["name"] = name;
+                data["root"] = fs::path(path).generic_string();
+                return make_envelope(command, true, std::move(data));
+            }
             auto ws = Workspace::create(path, name);
             ordered_json data = ws.config().to_json();
             data["root"] = ws.root().generic_string();
@@ -1500,7 +1508,7 @@ ordered_json dispatch_tool(const std::string& command,
                 if (ws && !no_fallback && preset_name.empty()) {
                     preset_name = ws->config().default_sim.preset == "default" ? "" : ws->config().default_sim.preset;
                 }
-                auto art = compile_schematic_pipeline(doc, input_path, ws, effective_work_dir.string(), enable_timing, true);
+                auto art = compile_schematic_pipeline(doc, input_path, ws, effective_work_dir.string(), enable_timing, !dry_run);
                 warnings = std::move(art.warnings);
                 if (!art.ok) {
                     return make_envelope(command, false, {}, std::move(warnings), std::move(art.errors));
@@ -1519,6 +1527,14 @@ ordered_json dispatch_tool(const std::string& command,
                     : (ws ? ws->root() : input_path.parent_path());
             }
 
+            if (dry_run) {
+                ordered_json data;
+                data["dry_run"] = true;
+                data["netlist_lines"] = std::count(netlist_text.begin(), netlist_text.end(), '\n') + 1;
+                data["max_dt"] = max_dt;
+                return make_envelope(command, true, std::move(data), std::move(warnings));
+            }
+
             if (args.contains("verilog") && args.at("verilog").is_string() && !args.at("verilog").get<std::string>().empty()) {
                 fs::path vp = resolve_target_path(ws, args.at("verilog").get<std::string>(), false);
                 mixsim::sim::VerilatorDriver vdrv;
@@ -1530,6 +1546,18 @@ ordered_json dispatch_tool(const std::string& command,
             }
 
             auto& st = sim_state();
+            struct ActiveSimGuard {
+                SimRuntimeState& s;
+                bool committed = false;
+                ~ActiveSimGuard() {
+                    if (!committed) {
+                        s.active.store(false);
+                        std::lock_guard<std::mutex> lk(s.mu);
+                        s.state = "failed";
+                        s.last_ok = false;
+                    }
+                }
+            } sim_guard{st};
             st.cancel_requested.store(false);
             st.active.store(true);
             {
@@ -1573,6 +1601,7 @@ ordered_json dispatch_tool(const std::string& command,
                 }
             }
 
+            sim_guard.committed = true;
             st.active.store(false);
             {
                 std::lock_guard<std::mutex> lk(st.mu);

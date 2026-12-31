@@ -189,34 +189,40 @@ int main(int argc, char** argv) {
     double max_dt = 0.0;
     double clk_hz = 0.0;
 
-    for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
-        auto need_val = [&](const char* flag) -> std::string {
-            if (i + 1 >= argc) throw std::runtime_error(std::string("Missing value for ") + flag);
-            return argv[++i];
-        };
-        if (arg == "--netlist") netlist_path = need_val("--netlist");
-        else if (arg == "--schematic") schematic_path = need_val("--schematic");
-        else if (arg == "--verilog") verilog_path = need_val("--verilog");
-        else if (arg == "--out") out_path = need_val("--out");
-        else if (arg == "--dump-netlist") dump_netlist_path = need_val("--dump-netlist");
-        else if (arg == "--work-dir") work_dir = need_val("--work-dir");
-        else if (arg == "--workspace") workspace_dir = need_val("--workspace");
-        else if (arg == "--preset") preset_name = need_val("--preset");
-        else if (arg == "--no-fallback") no_fallback = true;
-        else if (arg == "--json") json_output = true;
-        else if (arg == "--timing") enable_timing = true;
-        else if (arg == "--compile-only") compile_only = true;
-        else if (arg == "--max-dt") max_dt = std::stod(need_val("--max-dt"));
-        else if (arg == "--clk-hz") clk_hz = std::stod(need_val("--clk-hz"));
-        else if (arg == "--help" || arg == "-h") {
-            print_usage(argv[0]);
-            return 0;
-        } else {
-            std::cerr << "Unknown argument: " << arg << "\n";
-            print_usage(argv[0]);
-            return 2;
+    try {
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            auto need_val = [&](const char* flag) -> std::string {
+                if (i + 1 >= argc) throw std::runtime_error(std::string("Missing value for ") + flag);
+                return argv[++i];
+            };
+            if (arg == "--netlist") netlist_path = need_val("--netlist");
+            else if (arg == "--schematic") schematic_path = need_val("--schematic");
+            else if (arg == "--verilog") verilog_path = need_val("--verilog");
+            else if (arg == "--out") out_path = need_val("--out");
+            else if (arg == "--dump-netlist") dump_netlist_path = need_val("--dump-netlist");
+            else if (arg == "--work-dir") work_dir = need_val("--work-dir");
+            else if (arg == "--workspace") workspace_dir = need_val("--workspace");
+            else if (arg == "--preset") preset_name = need_val("--preset");
+            else if (arg == "--no-fallback") no_fallback = true;
+            else if (arg == "--json") json_output = true;
+            else if (arg == "--timing") enable_timing = true;
+            else if (arg == "--compile-only") compile_only = true;
+            else if (arg == "--max-dt") max_dt = std::stod(need_val("--max-dt"));
+            else if (arg == "--clk-hz") clk_hz = std::stod(need_val("--clk-hz"));
+            else if (arg == "--help" || arg == "-h") {
+                print_usage(argv[0]);
+                return 0;
+            } else {
+                std::cerr << "Unknown argument: " << arg << "\n";
+                print_usage(argv[0]);
+                return 2;
+            }
         }
+    } catch (const std::exception& ex) {
+        std::cerr << "Argument error: " << ex.what() << "\n";
+        print_usage(argv[0]);
+        return 2;
     }
 
     if (netlist_path.empty() == schematic_path.empty()) {

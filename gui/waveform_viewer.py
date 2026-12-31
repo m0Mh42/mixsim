@@ -1386,6 +1386,7 @@ def _build_default_entries(
     group_buses: bool = True,
     split_buses: Optional[set[str]] = None,
     default_radix: str = "hex",
+    group_labeled_first: bool = True,
 ) -> list[WaveEntry]:
     """Build display entries with auto-grouped buses and dotted/slashed hierarchy."""
     split = split_buses or set()
@@ -1433,7 +1434,7 @@ def _build_default_entries(
     # Separate user-labeled signals (shown first) from unlabeled/internal signals ('Others').
     labeled_items: list[WaveEntry] = []
     other_items: list[WaveEntry] = []
-    use_split = bool(wf.user_labels) or bool(wf.aliases)
+    use_split = group_labeled_first and (bool(wf.user_labels) or bool(wf.aliases))
     for entry in flat_items:
         if not use_split or _is_user_labeled_entry(entry, wf):
             labeled_items.append(entry)
@@ -1601,7 +1602,12 @@ class WaveformCanvas(_PlotBase):
     def set_waveform(self, wf: WaveformData, keep_view: bool = False) -> None:
         self.wf = wf
         if self._entries_wf is not wf:
-            self.entries = _build_default_entries(wf, self.group_buses, default_radix=self.bus_radix)
+            self.entries = _build_default_entries(
+                wf,
+                self.group_buses,
+                default_radix=self.bus_radix,
+                group_labeled_first=self.prefs.group_labeled_first,
+            )
             self._entries_wf = wf
         self.analysis_mode = detect_analysis_mode(wf)
         self.x_unit = x_unit_for_mode(wf, self.analysis_mode)
@@ -3763,7 +3769,13 @@ class WaveformAnalyzerWindow(QMainWindow):
         known_analog = {e.name for e in _iter_leaves(self.entries) if e.kind == "analog"}
         known_dig = {e.name for e in _iter_leaves(self.entries) if e.kind == "digital"}
         known_bus_members = {m for e in _iter_leaves(self.entries) if e.kind == "bus" and not e.custom for m in e.members}
-        for e in _build_default_entries(self.wf, self.canvas.group_buses, self._split_buses, self.canvas.bus_radix):
+        for e in _build_default_entries(
+            self.wf,
+            self.canvas.group_buses,
+            self._split_buses,
+            self.canvas.bus_radix,
+            group_labeled_first=self.canvas.prefs.group_labeled_first,
+        ):
             for leaf in _iter_leaves([e]):
                 if leaf.kind == "analog" and leaf.name not in known_analog:
                     self.entries.append(leaf)
@@ -3862,7 +3874,11 @@ class WaveformAnalyzerWindow(QMainWindow):
             return
         if not self.entries:
             self.entries = _build_default_entries(
-                self.wf, self.canvas.group_buses, self._split_buses, self.canvas.bus_radix
+                self.wf,
+                self.canvas.group_buses,
+                self._split_buses,
+                self.canvas.bus_radix,
+                group_labeled_first=self.canvas.prefs.group_labeled_first,
             )
         self.canvas.set_entries(self.entries, self.wf)
         self._render_tree()

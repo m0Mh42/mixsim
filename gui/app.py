@@ -355,7 +355,12 @@ class WorkspaceWindow(QMainWindow):
     def open_symbol(self, path: Optional[Path] = None) -> QMainWindow:
         from symbol_editor import SymbolEditorWindow
 
-        key = str(path.resolve()) if path is not None else "__new__"
+        # Prune closed/deleted symbol editor windows before adding a new one.
+        for k, w in list(self._symbol_wins.items()):
+            if sip.isdeleted(w) or not w.isVisible():
+                self._symbol_wins.pop(k, None)
+
+        key = str(path.resolve()) if path is not None else ""
         if path is not None:
             existing = self._symbol_wins.get(key)
             if existing is not None and not sip.isdeleted(existing) and existing.isVisible():
@@ -363,9 +368,10 @@ class WorkspaceWindow(QMainWindow):
                 existing.activateWindow()
                 return existing
         win = SymbolEditorWindow(workspace=self.workspace, symbol_path=path)
+        if not key:
+            key = f"__new__:{id(win)}"
+        self._symbol_wins[key] = win
         win.symbol_saved.connect(lambda _p, _id: self._notify_symbols_changed())
-        if path is not None:
-            self._symbol_wins[key] = win
         win.show()
         win.raise_()
         win.activateWindow()

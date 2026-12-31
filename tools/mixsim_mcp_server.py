@@ -37,8 +37,12 @@ def _cli_env() -> dict[str, str]:
         cur_path = env.get("PATH", "")
         extras = [
             str(_ROOT / "bin"),
+            str(_ROOT / "verilator" / "bin"),
             "C:/tools/msys64/mingw64/bin",
+            "C:/msys64/ucrt64/bin",
             "C:/msys64/mingw64/bin",
+            "D:/msys64/ucrt64/bin",
+            "D:/msys64/mingw64/bin",
             "D:/Program-Files/verilator/oss-cad-suite/bin",
         ]
         add = [p for p in extras if Path(p).is_dir() and p not in cur_path]
@@ -48,7 +52,10 @@ def _cli_env() -> dict[str, str]:
             for scripts in (
                 _ROOT / "share" / "ngspice" / "scripts",
                 Path("C:/tools/msys64/mingw64/share/ngspice/scripts"),
+                Path("C:/msys64/ucrt64/share/ngspice/scripts"),
                 Path("C:/msys64/mingw64/share/ngspice/scripts"),
+                Path("D:/msys64/ucrt64/share/ngspice/scripts"),
+                Path("D:/msys64/mingw64/share/ngspice/scripts"),
             ):
                 if scripts.is_dir():
                     env["SPICE_SCRIPTS"] = str(scripts)
@@ -64,6 +71,8 @@ def _load_manifest() -> dict[str, Any]:
                 [str(cli), "tools-list"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=_cli_env(),
                 timeout=15,
             )
@@ -118,6 +127,8 @@ class MixSimMcpServer:
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=_cli_env(),
                 timeout=120,
             )
@@ -144,11 +155,33 @@ class MixSimMcpServer:
                 tmp_path.unlink(missing_ok=True)
 
     def handle_request(self, req: dict[str, Any]) -> Optional[dict[str, Any]]:
-        method = req.get("method", "")
+        raw_method = req.get("method")
+        has_id = "id" in req
         req_id = req.get("id")
-        params = req.get("params") or {}
+        if not isinstance(raw_method, str) or not raw_method:
+            if not has_id:
+                return None
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32600, "message": "Invalid Request: 'method' must be a non-empty string"},
+            }
+        method = raw_method
+        raw_params = req.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            if not has_id:
+                return None
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: expected object"},
+            }
 
-        if req_id is None and method.startswith("notifications/"):
+        if not has_id:
             return None
 
         if method == "initialize":
@@ -207,12 +240,20 @@ def _read_message(stream: Any) -> tuple[Optional[dict[str, Any]], bool]:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.lower().startswith(b"content-length:"):
-            length = int(stripped.split(b":", 1)[1].strip())
+        low = stripped.lower()
+        if low.startswith(b"content-length:") or low.startswith(b"content-type:"):
+            length: Optional[int] = None
+            if low.startswith(b"content-length:"):
+                length = int(stripped.split(b":", 1)[1].strip())
             while True:
                 hdr = stream.readline()
                 if not hdr or hdr.strip() == b"":
                     break
+                h_strip = hdr.strip()
+                if h_strip.lower().startswith(b"content-length:"):
+                    length = int(h_strip.split(b":", 1)[1].strip())
+            if length is None or length < 0:
+                raise ValueError("Invalid or missing Content-Length header")
             body = stream.read(length)
             return json.loads(body.decode("utf-8")), True
         return json.loads(stripped.decode("utf-8")), False
@@ -260,7 +301,18 @@ def main(argv: Optional[list[str]] = None) -> int:
                 framed,
             )
             continue
-        resp = server.handle_request(msg)
+        try:
+            resp = server.handle_request(msg)
+        except Exception as exc:
+            resp = (
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg.get("id"),
+                    "error": {"code": -32603, "message": f"Internal error: {exc}"},
+                }
+                if "id" in msg
+                else None
+            )
         if resp is not None:
             _write_message(stdout, resp, framed)
     return 0

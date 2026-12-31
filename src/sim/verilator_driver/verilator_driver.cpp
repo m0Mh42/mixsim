@@ -23,8 +23,8 @@ namespace fs = std::filesystem;
 
 void assert_safe_path_arg(const std::string& arg) {
     for (unsigned char c : arg) {
-        if (c < 32 || c == '"' || c == '`' || c == '$' || c == ';' ||
-            c == '%' || c == '|' || c == '<' || c == '>') {
+        if (c < 32 || c == '"' || c == '\'' || c == '`' || c == '$' || c == ';' ||
+            c == '%' || c == '|' || c == '&' || c == '<' || c == '>' || c == '^') {
             throw std::runtime_error("PATH_TRAVERSAL: Unsafe character in command path: " + arg);
         }
     }
@@ -344,7 +344,19 @@ namespace detail {
 
 std::string quote_arg(const std::string& arg) {
     assert_safe_path_arg(arg);
+#ifdef _WIN32
     return "\"" + arg + "\"";
+#else
+    std::string escaped;
+    escaped.reserve(arg.size() + 2);
+    escaped.push_back('"');
+    for (char c : arg) {
+        if (c == '\\') escaped.push_back('\\');
+        escaped.push_back(c);
+    }
+    escaped.push_back('"');
+    return escaped;
+#endif
 }
 
 std::pair<int, std::string> exec_capture(const std::string& cmd) {

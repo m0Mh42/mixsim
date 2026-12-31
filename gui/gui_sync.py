@@ -76,7 +76,10 @@ class GuiSyncBridge(QObject):
         p = Path(raw)
         if not p.is_absolute():
             p = self.ws.root / p
-        return p.resolve()
+        resolved = p.resolve()
+        if not self.ws._is_inside(resolved):
+            raise ValueError(f"PATH_TRAVERSAL: Path escapes active workspace: {raw}")
+        return resolved
 
     def _find_schematic_window(self, path: Optional[str] = None) -> Any:
         wins = getattr(self.ws_win, "_schematic_wins", {})
@@ -90,6 +93,7 @@ class GuiSyncBridge(QObject):
                 for tab in getattr(win, "_tabs", []):
                     if tab.path is not None and tab.path.resolve() == target:
                         return win
+            return None
         for win in list(wins.values()):
             if not sip.isdeleted(win):
                 return win
@@ -105,6 +109,7 @@ class GuiSyncBridge(QObject):
                 if tab.path is not None and tab.path.resolve() == target:
                     win.sch_tabs.setCurrentIndex(i)
                     return win, tab
+            return None, None
         return win, win._active_tab()
 
     def _active_waveform_window(self) -> Any:
@@ -272,16 +277,29 @@ class GuiSyncBridge(QObject):
             stack.push(EditComponentCommand(doc, cid, updated, scene.rebuild))
             return {"op": name, "id": cid}
 
+        def _alloc_wire_id(used: set[str]) -> str:
+            idx = 1
+            while f"w{idx}" in used:
+                idx += 1
+            wid = f"w{idx}"
+            used.add(wid)
+            return wid
+
         if name == "add_wire":
             s = _point_tuple(args["start"])
             e = _point_tuple(args["end"])
             label = str(args.get("label", ""))
             segs = _manhattan_segments(s, e, str(args.get("route_style", "hv"))) if args.get("orthogonal") else [(s, e)]
+            used_ids = {w.id for w in doc.wires}
             wires: list[WireDef] = []
             for idx, (pa, pb) in enumerate(segs):
                 if pa == pb:
                     continue
-                wid = args.get("id") if (len(segs) == 1 and args.get("id")) else doc.next_wire_id()
+                if len(segs) == 1 and args.get("id"):
+                    wid = str(args["id"])
+                    used_ids.add(wid)
+                else:
+                    wid = _alloc_wire_id(used_ids)
                 wires.append(WireDef(id=wid, start=pa, end=pb, label=label if idx == 0 else ""))
             if wires:
                 stack.push(AddWiresCommand(doc, wires, scene.rebuild))
@@ -304,9 +322,10 @@ class GuiSyncBridge(QObject):
             p2 = _pin_pos(c2, str(args["to_pin"]))
             label = str(args.get("label", ""))
             segs = _manhattan_segments(p1, p2, str(args.get("route_style", "hv")))
+            used_ids = {w.id for w in doc.wires}
             wires = []
             for idx, (pa, pb) in enumerate(segs):
-                wid = doc.next_wire_id()
+                wid = _alloc_wire_id(used_ids)
                 wires.append(WireDef(id=wid, start=pa, end=pb, label=label if idx == 0 else ""))
             if wires:
                 stack.push(AddWiresCommand(doc, wires, scene.rebuild))
@@ -355,12 +374,19 @@ class GuiSyncBridge(QObject):
                 return {"applied": False, "reason": "schematic_not_open"}
             ops = list(cmd.get("ops") or [])
             results = []
+            before_idx = tab.undo_stack.index()
             tab.undo_stack.beginMacro("AI Batch Edit")
+            failed = False
             try:
                 for item in ops:
                     results.append(self._apply_schematic_op_undoable(tab, str(item.get("op", "")), dict(item)))
+            except Exception:
+                failed = True
+                raise
             finally:
                 tab.undo_stack.endMacro()
+                if failed and tab.undo_stack.index() > before_idx:
+                    tab.undo_stack.undo()
             if hasattr(win, "_refresh_inspector"):
                 win._refresh_inspector()
             return {"applied": True, "count": len(results), "results": results}
