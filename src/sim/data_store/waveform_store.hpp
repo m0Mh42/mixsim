@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -383,6 +384,35 @@ public:
             if (!analysis_mode_.empty()) meta["analysis_mode"] = analysis_mode_;
             std::ofstream mout(path + ".meta.json", std::ios::binary | std::ios::trunc);
             if (mout) mout << meta.dump(2) << "\n";
+        }
+    }
+
+    // Export analog traces as CSV: one row per scale sample, with every analog
+    // trace linearly interpolated onto the scale timebase. Digital tracks are
+    // appended as <name>_state columns holding the logic state at each sample.
+    void save_csv(const std::string& path) const {
+        const auto* s = scale_trace();
+        if (!s || s->empty()) throw std::runtime_error("Cannot export CSV: no scale trace.");
+        std::ofstream out(path);
+        if (!out) throw std::runtime_error("Failed to open CSV output: " + path);
+        out << std::scientific << std::setprecision(10);
+
+        out << s->name;
+        std::vector<const AnalogTrace*> traces;
+        for (const auto& t : analog_) {
+            if (&t == s) continue;
+            traces.push_back(&t);
+            out << "," << t.name;
+        }
+        for (const auto& t : digital_) out << "," << t.name << "_state";
+        out << "\n";
+
+        for (std::size_t i = 0; i < s->size(); ++i) {
+            const double x = s->real[i];
+            out << x;
+            for (const auto* t : traces) out << "," << interpolate_real(t->name, x);
+            for (const auto& t : digital_) out << "," << (int)t.state_at(x);
+            out << "\n";
         }
     }
 

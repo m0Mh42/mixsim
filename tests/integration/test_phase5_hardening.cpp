@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <string>
 #include <vector>
@@ -59,6 +60,21 @@ void append_pod(std::string& buf, const T& v) {
 
 fs::path demo_ws_path() {
     return fs::path(MIXSIM_SOURCE_DIR) / "examples" / "workspaces" / "mixed_demo";
+}
+
+int count_rising_edges(const mixsim::sim::DigitalTrack& track) {
+    int edges = 0;
+    bool prev_high = false;
+    bool have_prev = false;
+    for (std::size_t i = 0; i < track.size(); ++i) {
+        const auto st = track.events[i].state;
+        if (st != mixsim::sim::LogicState::Low && st != mixsim::sim::LogicState::High) continue;
+        const bool is_high = (st == mixsim::sim::LogicState::High);
+        if (have_prev && !prev_high && is_high) ++edges;
+        prev_high = is_high;
+        have_prev = true;
+    }
+    return edges;
 }
 
 } // namespace
@@ -252,6 +268,48 @@ V2 a 0 DC 3
         INFO("recovery err: " << good_res.error_message);
         REQUIRE(good_res.ok);
         CHECK(good_store.analog_point_count() > 10);
+    }
+}
+
+TEST_CASE("Phase 5: d_cosim reload soak — repeated in-process ngspice reloads with zero state bleed",
+          "[integration][phase5][soak][dcosim]") {
+    REQUIRE(VerilatorDriver::is_available());
+    TempDir tmp("dcosim_reload");
+
+    // Compile clk_div once; reuse the same d_cosim library across repeated ngspice reloads.
+    const auto verilog = std::filesystem::path(MIXSIM_SOURCE_DIR) / "examples" / "clk_div.v";
+    VerilatorDriver vdrv;
+    VerilatorCompileOptions vopts;
+    vopts.out_dir = (tmp.path / "verilator").string();
+    auto mod = vdrv.compile(verilog.string(), vopts);
+    REQUIRE_FALSE(mod.library_path.empty());
+
+    std::string netlist = R"(
+* d_cosim reload soak (single Verilator instance)
+aclk 0 clk clock
+.model clock d_osc cntl_array=[-1 1] freq_array=[1Meg 1Meg]
+adut [clk] [q] dut
+.model dut d_cosim simulation="__VERILOG__"
+Rload q 0 10k
+.tran 50n 20u 0 50n
+.end
+)";
+    netlist = VerilatorDriver::bind_d_cosim_path(netlist, mod);
+
+    // Reload the same d_cosim netlist N times in one process; each run must succeed
+    // with identical digital behavior (no state bleed, no crash, no access violation).
+    double ref_q_edges = -1.0;
+    for (int iter = 0; iter < 6; ++iter) {
+        NgspiceDriver drv;
+        WaveformStore store;
+        auto res = drv.run_netlist_text(netlist, store);
+        INFO("iter=" << iter << " err=" << res.error_message);
+        REQUIRE(res.ok);
+        const auto* q = store.find_digital("q");
+        REQUIRE(q != nullptr);
+        const int edges = count_rising_edges(*q);
+        if (ref_q_edges < 0.0) ref_q_edges = static_cast<double>(edges);
+        CHECK(edges == Approx(ref_q_edges).epsilon(0.01));
     }
 }
 

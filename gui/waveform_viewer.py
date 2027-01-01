@@ -3014,6 +3014,12 @@ class WaveformAnalyzerWindow(QMainWindow):
         open_act.setShortcut("Ctrl+O")
         open_act.triggered.connect(self._open_dialog)
 
+        export_csv_act = QAction("Export CSV...", self)
+        export_csv_act.setShortcut("Ctrl+E")
+        export_csv_act.setEnabled(False)
+        export_csv_act.triggered.connect(self._export_csv_dialog)
+        self.export_csv_act = export_csv_act
+
         save_sess_act = QAction("Save View Session...", self)
         save_sess_act.setShortcut("Ctrl+S")
         save_sess_act.triggered.connect(self._save_session_dialog)
@@ -3108,6 +3114,7 @@ class WaveformAnalyzerWindow(QMainWindow):
 
         fmenu = self.menuBar().addMenu("&File")
         fmenu.addAction(open_act)
+        fmenu.addAction(export_csv_act)
         fmenu.addSeparator()
         fmenu.addAction(save_sess_act)
         fmenu.addAction(load_sess_act)

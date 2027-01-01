@@ -49,6 +49,7 @@ add_library(mixsim_core STATIC
     src/core/netlist/spice_model_parser.cpp
     src/core/netlist/connectivity.cpp
     src/core/netlist/netlist_compiler.cpp
+    src/core/netlist/parameter_sweep.cpp
     src/core/math/waveform_math.cpp
 )
 target_include_directories(mixsim_core
@@ -122,6 +123,8 @@ target_compile_definitions(mixsim_unit_tests PRIVATE MIXSIM_SOURCE_DIR="${CMAKE_
 
 add_executable(mixsim_integration_tests
     tests/integration/test_analog_precision.cpp
+    tests/integration/test_golden_waveforms.cpp
+    tests/integration/test_extra_analyses.cpp
     tests/integration/test_mixed_signal.cpp
     tests/integration/test_compiled_schematic.cpp
     tests/integration/test_custom_mixed_signal.cpp

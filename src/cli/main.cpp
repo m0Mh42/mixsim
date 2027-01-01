@@ -1,6 +1,7 @@
 #include "cli/tool_dispatch.hpp"
 #include "core/model/schematic_document.hpp"
 #include "core/netlist/netlist_compiler.hpp"
+#include "core/netlist/parameter_sweep.hpp"
 #include "core/workspace/workspace.hpp"
 #include "sim/data_store/waveform_store.hpp"
 #include "sim/ngspice_driver/ngspice_driver.hpp"
@@ -24,7 +25,9 @@ void print_usage(const char* argv0) {
               << " (--netlist <file.cir> | --schematic <file.json>) [--verilog <ctrl.v>] [--timing]"
               << " [--max-dt <sec>] [--clk-hz <hz>] [--work-dir <dir>] [--workspace <dir>]"
               << " [--preset <name>] [--no-fallback] [--json]"
-              << " [--dump-netlist <out.cir>] [--compile-only] [--out <result.bin>]\n"
+              << " [--dump-netlist <out.cir>] [--compile-only] [--out <result.bin>]"
+              << " [--sweep <name=start:stop:step | name=v1,v2,v3>] [--sweep-dir <dir>]"
+              << " [--export-csv <result.csv>]\n"
               << "       " << argv0 << " tools-list\n"
               << "       " << argv0 << " tool --name <cmd> [--workspace <dir>] [--args <json> | --args-file <path>] [--dry-run]\n"
               << "       " << argv0 << " serve-stdio [--workspace <dir>]\n";
@@ -179,9 +182,12 @@ int main(int argc, char** argv) {
     std::string verilog_path;
     std::string out_path;
     std::string dump_netlist_path;
+    std::string export_csv_path;
     std::string work_dir;
     std::string workspace_dir;
     std::string preset_name;
+    std::string sweep_spec;
+    std::string sweep_dir;
     bool enable_timing = false;
     bool compile_only = false;
     bool no_fallback = false;
@@ -200,6 +206,7 @@ int main(int argc, char** argv) {
         else if (arg == "--verilog") verilog_path = need_val("--verilog");
         else if (arg == "--out") out_path = need_val("--out");
         else if (arg == "--dump-netlist") dump_netlist_path = need_val("--dump-netlist");
+        else if (arg == "--export-csv") export_csv_path = need_val("--export-csv");
         else if (arg == "--work-dir") work_dir = need_val("--work-dir");
         else if (arg == "--workspace") workspace_dir = need_val("--workspace");
         else if (arg == "--preset") preset_name = need_val("--preset");
@@ -209,6 +216,8 @@ int main(int argc, char** argv) {
         else if (arg == "--compile-only") compile_only = true;
         else if (arg == "--max-dt") max_dt = std::stod(need_val("--max-dt"));
         else if (arg == "--clk-hz") clk_hz = std::stod(need_val("--clk-hz"));
+        else if (arg == "--sweep") sweep_spec = need_val("--sweep");
+        else if (arg == "--sweep-dir") sweep_dir = need_val("--sweep-dir");
         else if (arg == "--help" || arg == "-h") {
             print_usage(argv[0]);
             return 0;
@@ -348,6 +357,38 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (!sweep_spec.empty()) {
+            // Parameter sweep mode: run the netlist once per sweep value/combination.
+            const std::string effective_sweep_dir = sweep_dir.empty()
+                ? (workspace_dir.empty() ? std::filesystem::path(input_path).parent_path().string() : workspace_dir)
+                : sweep_dir;
+            const std::string sweep_out_dir = effective_sweep_dir + "/sweep_" + std::filesystem::path(input_path).stem().string();
+
+            mixsim::sim::SimOptions sopts = opts;
+            sopts.on_log = [](const std::string& line) {
+                if (line.rfind("[convergence]", 0) == 0) std::cout << line << "\n";
+            };
+
+            auto summary = mixsim::core::run_sweep(netlist_text,
+                                                   {mixsim::core::parse_sweep_spec(sweep_spec)},
+                                                   sweep_out_dir, sopts);
+
+            std::cout << "Parameter sweep '" << sweep_spec << "': "
+                      << summary.runs.size() << " run(s), "
+                      << (summary.all_ok ? "all OK" : "some FAILED")
+                      << " | elapsed=" << summary.elapsed_seconds << "s\n";
+            std::cout << "Summary CSV: " << sweep_out_dir << "/sweep_summary.csv\n";
+            for (const auto& r : summary.runs) {
+                std::cout << "  " << r.spec << "=" << r.value
+                          << " -> " << (r.ok ? "OK" : "FAILED")
+                          << " | " << r.out_path
+                          << " | " << r.elapsed_seconds << "s";
+                if (!r.ok) std::cout << " | " << r.error_message;
+                std::cout << "\n";
+            }
+            return summary.all_ok ? 0 : 1;
+        }
+
         mixsim::sim::WaveformStore store;
         mixsim::sim::NgspiceDriver ndrv;
         ndrv.set_auto_converge(!no_fallback);
@@ -420,6 +461,11 @@ int main(int argc, char** argv) {
             }
             store.save_binary(out_path);
             std::cout << "Saved waveform store: " << out_path << "\n";
+        }
+
+        if (!export_csv_path.empty()) {
+            store.save_csv(export_csv_path);
+            std::cout << "Exported waveform CSV: " << export_csv_path << "\n";
         }
         return 0;
     } catch (const std::exception& ex) {

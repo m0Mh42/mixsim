@@ -61,9 +61,17 @@ python tests/test_schematic_editor.py
 
 # Compile and simulate a schematic JSON file
 ./build/mixsim-cli --schematic design.json --work-dir work --out result.bin
+
+# Parameter sweep (re-runs the netlist per value, saves one store per value + sweep_summary.csv)
+./build/mixsim-cli --netlist circuit.cir --sweep "Rload=1k:10k:1k" --sweep-dir sweep_out --out result.bin
+
+# Export a waveform store to CSV
+./build/mixsim-cli --netlist circuit.cir --out result.bin --export-csv result.csv
 ```
 
-Run `./build/mixsim-cli --help` for all options (`--timing`, `--max-dt`, `--clk-hz`, `--preset`, `--no-fallback`, `--dump-netlist`, `--compile-only`).
+Run `./build/mixsim-cli --help` for all options (`--timing`, `--max-dt`, `--clk-hz`, `--preset`, `--no-fallback`, `--dump-netlist`, `--compile-only`, `--sweep`, `--sweep-dir`, `--export-csv`).
+
+Available JSON tools (`mixsim-cli tool --name <cmd>` / MCP) include `sim.run`, `sim.sweep`, `sim.compile`, `schematic.*`, `symbol.*`, `workspace.*`, `model.*`, `waveform.list_signals`, `waveform.query`, `waveform.measure`, `waveform.export_csv`, `diagnostics.explain_error`, and `ui.*`. Run `./build/mixsim-cli tools-list` for the full manifest.
 
 ### Desktop GUI
 

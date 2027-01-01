@@ -4,6 +4,7 @@
 #include "core/model/schematic_document.hpp"
 #include "core/model/symbol_definition.hpp"
 #include "core/netlist/netlist_compiler.hpp"
+#include "core/netlist/parameter_sweep.hpp"
 #include "core/netlist/spice_model_parser.hpp"
 #include "core/workspace/workspace.hpp"
 #include "sim/data_store/waveform_store.hpp"
@@ -940,7 +941,18 @@ ordered_json list_tools_manifest() {
                                {"out", prop_str("Output MXSW .bin/.mxsw path")}, {"work_dir", prop_str("Build cache dir")},
                                {"preset", prop_str("Convergence preset name")}, {"no_fallback", prop_bool("Disable auto fallback")},
                                {"timing", prop_bool("Enable --timing")}, {"max_dt", prop_num("Max timestep seconds")},
-                               {"clk_hz", prop_num("Digital clock Hz")}})),
+                               {"clk_hz", prop_num("Digital clock Hz")},
+                               {"sweep", prop_str("Sweep spec: 'name=start:stop:step' or 'name=v1,v2,v3'")},
+                               {"sweep_dir", prop_str("Directory for per-run waveform stores + summary CSV")}})),
+        tool_entry("sim.sweep", "Run a parameter sweep over a netlist/schematic, saving one waveform store per value.",
+                   {"schematic", "sweep"},
+                   obj_schema({{"workspace", prop_str("Workspace directory")}, {"schematic", prop_str("Schematic path")},
+                               {"netlist", prop_str("SPICE netlist path")}, {"sweep", prop_str("Sweep spec")},
+                               {"sweep_dir", prop_str("Output directory")}, {"work_dir", prop_str("Build cache dir")},
+                               {"preset", prop_str("Convergence preset name")}, {"no_fallback", prop_bool("Disable auto fallback")},
+                               {"timing", prop_bool("Enable --timing")}, {"max_dt", prop_num("Max timestep seconds")},
+                               {"clk_hz", prop_num("Digital clock Hz")}, {"out", prop_str("Optional summary CSV path")}},
+                               {"schematic", "sweep"})),
         tool_entry("sim.status", "Return active/latest simulation status and metrics."),
         tool_entry("sim.cancel", "Request cancellation of an active simulation."),
         tool_entry("waveform.list_signals", "List analog traces, digital tracks, aliases, and buses in an MXSW file.", {"file"},
@@ -949,6 +961,9 @@ ordered_json list_tools_manifest() {
                    obj_schema({{"workspace", prop_str("Workspace directory")}, {"file", prop_str("MXSW file path")},
                                {"signals", prop_arr("Signal names or aliases")}, {"t_start", prop_num("Window start")},
                                {"t_end", prop_num("Window end")}, {"max_points", prop_int("Max decimation buckets")}}, {"file"})),
+        tool_entry("waveform.export_csv", "Export an MXSW waveform store to CSV (scale + interpolated analog traces + digital states).", {"file"},
+                   obj_schema({{"workspace", prop_str("Workspace directory")}, {"file", prop_str("MXSW .bin/.mxsw path")},
+                               {"out", prop_str("Output CSV path")}}, {"file"})),
         tool_entry("waveform.measure", "Measure RMS, mean, min/max, rise/fall, freq, duty, delay, THD, FFT, Bode, or math expression.", {"file"},
                    obj_schema({{"workspace", prop_str("Workspace directory")}, {"file", prop_str("MXSW file path")},
                                {"signal", prop_str("Signal name or alias")}, {"expression", prop_str("Math expression")},
@@ -1607,6 +1622,37 @@ ordered_json dispatch_tool(const std::string& command,
             };
 
             if (!res.ok) {
+                // Auto-highlight offending components on the schematic from the sim error text.
+                ordered_json matched_components = ordered_json::array();
+                if (have_schematic && ws) {
+                    try {
+                        auto err_doc = load_schematic_file(input_path);
+                        std::string combined = res.error_message;
+                        for (const auto& l : res.logs) combined += "\n" + l;
+                        std::set<std::string> seen;
+                        for (const auto& tok :
+                             mixsim::sim::NgspiceDriver::extract_error_targets(combined)) {
+                            const std::string low = to_lower_ascii(tok);
+                            for (const auto& comp : err_doc.components) {
+                                if (to_lower_ascii(comp.id) == low ||
+                                    (!comp.model_name.empty() &&
+                                     to_lower_ascii(comp.model_name) == low)) {
+                                    if (seen.insert(comp.id).second) {
+                                        matched_components.push_back(comp.id);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (...) {
+                        // Best-effort highlighting; never fail the sim error report because of it.
+                    }
+                    if (!matched_components.empty() && !dry_run) {
+                        maybe_notify_gui(ws, {
+                            {"cmd", "ui.highlight_items"},
+                            {"components", std::move(matched_components)},
+                        });
+                    }
+                }
                 return make_envelope(command, false, std::move(data), std::move(warnings),
                     ordered_json::array({make_error_obj("SIM_ERROR", res.error_message,
                                                         mixsim::sim::NgspiceDriver::translate_error(res.error_message))}));
@@ -1615,6 +1661,115 @@ ordered_json dispatch_tool(const std::string& command,
                 maybe_notify_gui(ws, {{"cmd", "workspace.refresh"}});
             }
             return make_envelope(command, true, std::move(data), std::move(warnings));
+        }
+
+        if (command == "sim.sweep") {
+            auto ws = try_open_ws(args, workspace_dir);
+            const std::string sch_arg = args.value("schematic", "");
+            const std::string net_arg = args.value("netlist", "");
+            const std::string sweep_spec = args.value("sweep", "");
+            const std::string sweep_dir_arg = args.value("sweep_dir", "");
+            if (sweep_spec.empty()) {
+                return make_envelope(command, false, {}, {},
+                    ordered_json::array({make_error_obj("INVALID_SCHEMA", "sim.sweep requires 'sweep'.")}));
+            }
+            if (sch_arg.empty() == net_arg.empty()) {
+                return make_envelope(command, false, {}, {},
+                    ordered_json::array({make_error_obj("INVALID_SCHEMA", "sim.sweep requires exactly one of 'schematic' or 'netlist'.")}));
+            }
+
+            std::string netlist_text;
+            mixsim::core::CompiledNetlist compiled_net;
+            bool have_schematic = false;
+            fs::path input_path;
+            fs::path effective_work_dir;
+
+            if (!sch_arg.empty()) {
+                input_path = resolve_target_path(ws, sch_arg, true);
+                auto doc = load_schematic_file(input_path);
+                const std::string wd = (args.contains("work_dir") && args.at("work_dir").is_string())
+                    ? args.at("work_dir").get<std::string>() : std::string{};
+                effective_work_dir = !wd.empty()
+                    ? fs::path(wd) : (ws ? ws->root() : input_path.parent_path());
+                auto art = compile_schematic_pipeline(doc, input_path, ws, effective_work_dir.string(),
+                                                      args.value("timing", false), true);
+                if (!art.ok) {
+                    return make_envelope(command, false, {}, std::move(art.warnings), std::move(art.errors));
+                }
+                compiled_net = std::move(art.net);
+                netlist_text = std::move(art.netlist_text);
+                have_schematic = true;
+            } else {
+                input_path = resolve_target_path(ws, net_arg, false);
+                netlist_text = read_file_text(input_path);
+                const std::string wd = (args.contains("work_dir") && args.at("work_dir").is_string())
+                    ? args.at("work_dir").get<std::string>() : std::string{};
+                effective_work_dir = !wd.empty()
+                    ? fs::path(wd) : (ws ? ws->root() : input_path.parent_path());
+            }
+
+            const std::string effective_sweep_dir = sweep_dir_arg.empty()
+                ? (effective_work_dir / ("sweep_" + input_path.stem().string())).string()
+                : sweep_dir_arg;
+
+            mixsim::sim::SimOptions sopts;
+            sopts.max_timestep = args.value("max_dt", 0.0);
+            sopts.digital_clock_hz = args.value("clk_hz", 0.0);
+            sopts.timeout_seconds = args.value("timeout_s", 0.0);
+            sopts.cancel_flag = nullptr;
+            sopts.working_dir = effective_work_dir.string();
+            sopts.on_log = [](const std::string& line) {
+                if (line.rfind("[convergence]", 0) == 0) std::cout << line << "\n";
+            };
+
+            auto summary = mixsim::core::run_sweep(netlist_text,
+                                                   {mixsim::core::parse_sweep_spec(sweep_spec)},
+                                                   effective_sweep_dir, sopts);
+
+            ordered_json runs_json = ordered_json::array();
+            for (const auto& r : summary.runs) {
+                ordered_json rj = ordered_json::object();
+                rj["spec"] = r.spec;
+                rj["value"] = r.value;
+                rj["ok"] = r.ok;
+                rj["out_path"] = r.out_path;
+                rj["elapsed_seconds"] = r.elapsed_seconds;
+                rj["analog_points"] = r.analog_points;
+                rj["digital_events"] = r.digital_events;
+                rj["plot"] = r.plot_name;
+                rj["error_message"] = r.error_message;
+                runs_json.push_back(std::move(rj));
+            }
+
+            std::string saved_csv;
+            if (args.contains("out") && args.at("out").is_string() && !args.at("out").get<std::string>().empty()) {
+                fs::path outp = resolve_target_path(ws, args.at("out").get<std::string>(), false);
+                if (!dry_run) {
+                    fs::create_directories(outp.parent_path());
+                    std::ofstream csv(outp, std::ios::binary | std::ios::trunc);
+                    csv << "spec,value,ok,out_path,elapsed_seconds,analog_points,digital_events,plot,error\n";
+                    for (const auto& r : summary.runs) {
+                        std::string err = r.error_message;
+                        std::replace(err.begin(), err.end(), ',', ';');
+                        csv << r.spec << "," << r.value << "," << (r.ok ? "1" : "0") << ","
+                            << r.out_path << "," << r.elapsed_seconds << "," << r.analog_points << ","
+                            << r.digital_events << "," << r.plot_name << "," << err << "\n";
+                    }
+                }
+                saved_csv = ws ? ws->to_relative_posix(outp) : outp.generic_string();
+            } else {
+                saved_csv = effective_sweep_dir + "/sweep_summary.csv";
+            }
+
+            return make_envelope(command, summary.all_ok, {
+                {"sweep", sweep_spec},
+                {"runs", std::move(runs_json)},
+                {"run_count", summary.runs.size()},
+                {"all_ok", summary.all_ok},
+                {"elapsed_seconds", summary.elapsed_seconds},
+                {"sweep_dir", effective_sweep_dir},
+                {"summary_csv", saved_csv},
+            });
         }
 
         if (command == "waveform.list_signals") {
@@ -1727,6 +1882,30 @@ ordered_json dispatch_tool(const std::string& command,
                 {"plot_name", store.plot_name()},
                 {"analog", std::move(analog_out)},
                 {"digital", std::move(digital_out)},
+            });
+        }
+
+        if (command == "waveform.export_csv") {
+            auto ws = try_open_ws(args, workspace_dir);
+            const fs::path fp = resolve_target_path(ws, args.value("file", args.value("path", "")), false);
+            WaveformStore store;
+            store.load_binary(fp.string());
+            const std::string out_arg = args.value("out", "");
+            fs::path outp;
+            if (!out_arg.empty()) {
+                outp = resolve_target_path(ws, out_arg, false);
+            } else {
+                outp = fp;
+                outp.replace_extension(".csv");
+            }
+            if (!dry_run) {
+                fs::create_directories(outp.parent_path());
+                store.save_csv(outp.string());
+            }
+            return make_envelope(command, true, {
+                {"file", ws ? ws->to_relative_posix(fp) : fp.generic_string()},
+                {"out", ws ? ws->to_relative_posix(outp) : outp.generic_string()},
+                {"dry_run", dry_run},
             });
         }
 

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            cmake g++ make git ninja-build \
+            libngspice-dev verilator \
+            ca-certificates
+
+      - name: Configure (FetchContent downloads Catch2 + nlohmann/json)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Run C++ test suite (ctest)
+        run: ctest --test-dir build --output-on-failure -j "$(nproc)"
